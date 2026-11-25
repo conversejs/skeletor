@@ -7,6 +7,7 @@
 - `Model#attributes` and `Model#changed` are objects without a prototype.
 - Event names such as `constructor` or `toString` no longer throw.
 - Models whose id matches another model's cid, such as `c1`, can be added.
+- `Collection#get` follows id changes, silent ones too, before events fire.
 - Models fire `write` on every write, silent or not, before `change` events.
 - Collections can declare `indexes`, looked up with `getBy` and `getAllBy`.
 - `all` listeners on models and collections also hear `write`, silent or not.
