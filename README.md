@@ -25,6 +25,7 @@ Skeletor powers [Converse.js](https://conversejs.org), a full-featured open-sour
 - **Reactive models** — set an attribute, get a `change` event. Subscribe with a callback and an unsubscribe function. Works with any UI layer.
 - **Direct attribute access** — `model.attrs.name = 'Bob'` fires change events, no boilerplate needed.
 - **Computed properties** — declare derived values with explicit dependencies; they cache, recalculate, and fire `change` events automatically.
+- **Indexed lookups**: Backbone can only look a model up without a scan by its `id`. Skeletor collections can declare [indexes](#indexes) on any attribute, computed property or function, so `getBy`, `getAllBy`, `where` and `findWhere` stay fast as collections grow.
 - **Store-style subscriptions** — `subscribe()` returns an unsubscribe function, compatible with React's `useSyncExternalStore` and similar APIs.
 - **Built-in persistence** — IndexedDB, localStorage, sessionStorage, SQLite (Node), and REST out of the box.
 - **TypeScript-first** — full type definitions, generic model attributes, typed computed properties.
@@ -123,6 +124,38 @@ const unsub = users.subscribe((collection) => {
 // Load from the server
 await users.fetch();
 ```
+
+### Indexes
+
+In Backbone, `collection.get()` finds a model by its `id` in O(1) time. Any other lookup
+(`findWhere`, `where`, `find`) walks the whole collection, in O(n) time.
+
+Skeletor collections can declare extra indexes. Each one is an attribute name, a computed property,
+or a function that returns one key or several:
+
+```ts
+class Users extends Collection<User> {
+  indexes = {
+    email: 'email', // an attribute (or a computed property)
+    role: (m) => m.get('roles'), // several keys per model, e.g. ['admin', 'editor']
+  };
+}
+
+users.getBy('email', 'alice@example.com'); // the first match, in collection order
+users.getAllBy('role', 'admin'); // every match
+users.findWhere({ email: 'alice@example.com' }); // uses the `email` index by itself
+```
+
+- **Several models may share a key.** `getAllBy` returns them all, in collection order.
+- **`where` and `findWhere` use an attribute index automatically** when the query includes that
+  attribute, so existing code gets faster without changes.
+- **Indexes stay current.** Models are refiled as they are added, removed or changed, including on
+  silent `set` calls, and before any `change` listener runs.
+- **Indexes are lazy.** One is built on its first lookup, so declaring an index you don't use costs nothing.
+- Only primitive keys are indexed. `null`, `undefined` and objects are skipped.
+
+In Node, 5,000 `findWhere` lookups by one attribute on a collection of 5,000 models take 188 ms with a scan,
+and 3.4 ms with an index.
 
 ### Local Persistence
 
@@ -316,7 +349,7 @@ Verified with Skeletor 4.0.3. See the [adapter notes](https://marionettejs.com/d
 | Export              | What it provides                                                                                                                       |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `Model`             | `get`/`set`, `attrs` proxy, `computed` properties, change tracking, validation, server sync                                            |
-| `Collection`        | Full array API plus `where`, `findWhere`, `pluck`, `groupBy`, `keyBy`, `countBy`, `sortBy`                                             |
+| `Collection`        | Full array API plus `where`, `findWhere`, `pluck`, `groupBy`, `keyBy`, `countBy`, `sortBy`, indexed `getBy`/`getAllBy`                 |
 | `EventEmitter`      | `on`/`off`/`trigger`/`once`, `listenTo`/`stopListening`, `subscribe()` returning an unsubscribe function                               |
 | `PersistentStorage` | IndexedDB, localStorage, sessionStorage, SQLite (Node), and in-memory backends. `autoSync` for transparent auto-save and auto-hydrate. |
 | `sync`              | Low-level Fetch-based HTTP function (override for custom transports)                                                                   |
@@ -389,7 +422,10 @@ Your Views and Router don't need to change at all. Skeletor models and collectio
 - ESM build available alongside CJS
 - `attrs` proxy for direct reactive attribute access
 - `computed` properties with caching and automatic change events
+- Collection [indexes](#indexes) on any attribute, computed property or function, not just `id`
 - `subscribe()` returning an unsubscribe function on all reactive objects
+- A `write` event, fired before the `change` events and also for silent writes, for state that must mirror a
+  model (indexes, signals). `silent` now only silences the `change` events, and `all` listeners hear `write` too.
 
 ### What was removed
 
