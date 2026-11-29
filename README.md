@@ -12,7 +12,7 @@
 Skeletor is a lightweight, TypeScript-first reactive data library.
 
 It lets you define typed models and react to changes with events or subscriptions,
-while persisting to IndexedDB, localStorage, sessionStorage, SQLite (Node) or a REST API.
+while persisting to IndexedDB, localStorage, sessionStorage, memory, SQLite (Node) or a REST API.
 
 Skeletor is a modernized rewrite of [Backbone](http://backbonejs.org)'s Models and Collections,
 without jQuery, without Underscore, and without Views or Routing. If you know Backbone, everything
@@ -26,12 +26,26 @@ Skeletor powers [Converse.js](https://conversejs.org), a full-featured open-sour
 - **Direct attribute access** — `model.attrs.name = 'Bob'` fires change events, no boilerplate needed.
 - **Computed properties** — declare derived values with explicit dependencies; they cache, recalculate, and fire `change` events automatically.
 - **Indexed lookups**: Backbone can only look a model up without a scan by its `id`. Skeletor collections can declare [indexes](#indexes) on any attribute, computed property or function, so `getBy`, `getAllBy`, `where` and `findWhere` stay fast as collections grow.
+- **Signals bridge**: read attributes and collections as [TC39 Signals](#signals), so renderers such as Lit update only the bindings whose values changed.
 - **Store-style subscriptions** — `subscribe()` returns an unsubscribe function, compatible with React's `useSyncExternalStore` and similar APIs.
 - **Built-in persistence** — IndexedDB, localStorage, sessionStorage, SQLite (Node), and REST out of the box.
 - **TypeScript-first** — full type definitions, generic model attributes, typed computed properties.
 - **No jQuery, no Underscore** — native browser APIs and [lodash-es](https://lodash.com) with individual imports for tree-shaking.
-- **Works anywhere** — browser, Node.js (22+), Web Workers. ESM + CJS builds included.
-- **Backbone-compatible** — `get`, `set`, events, collections: all there. Drop-in replacement for Backbone's data layer.
+- **Works anywhere** — browser, Node.js (22+), Web Workers. ESM and UMD builds included.
+- **Backbone-compatible** — `get`, `set`, events, collections: all there. Largely API-compatible with Backbone's data layer (see [Coming from Backbone](#coming-from-backbone) for the differences).
+
+### When to use it
+
+- You're modernizing a Backbone-era app and want a typed, promise-capable data layer without a rewrite.
+- You want a headless store with built-in persistence that binds to any UI framework.
+- You render with signals (for example Lit) and want domain models whose attributes and collections read as signals.
+- Your state is genuinely _domain data_ — entities with identity, relationships, and a persisted lifecycle.
+
+### When to reach for something else
+
+- Your "state" is mostly ephemeral view state (form inputs, toggles, hover). Keep that in your view layer,
+  or in plain signals: Skeletor's value is in models with identity and persistence, which such state doesn't need.
+- You need time-travel, structural sharing, or a strict immutable single-store architecture — that's Redux's territory.
 
 ## Installation
 
@@ -41,7 +55,48 @@ npm install @converse/skeletor
 
 ## Quick Start
 
-### Model
+Define a model with typed attributes, listen for a change, then make one:
+
+```ts
+import { Model } from '@converse/skeletor';
+
+interface TodoAttrs {
+  title: string;
+  done: boolean;
+}
+
+class Todo extends Model<TodoAttrs> {
+  get defaults() {
+    return { title: '', done: false };
+  }
+}
+
+const todo = new Todo({ title: 'Write the docs' });
+
+todo.on('change:done', (model, done) => {
+  console.log(`"${model.get('title')}" done: ${done}`);
+});
+
+todo.attrs.done = true; // logs: "Write the docs" done: true
+```
+
+That's the core loop: models hold attributes, writes fire events, and your UI reacts.
+The sections below cover computed properties, collections, persistence, and binding to UI libraries.
+
+## Usage
+
+### API at a glance
+
+| Export              | What it provides                                                                                                                       |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `Model`             | `get`/`set`, `attrs` proxy, `computed` properties, change tracking, validation, server sync                                            |
+| `Collection`        | Full array API plus `where`, `findWhere`, `pluck`, `groupBy`, `keyBy`, `countBy`, `sortBy`, indexed `getBy`/`getAllBy`                 |
+| `EventEmitter`      | `on`/`off`/`trigger`/`once`, `listenTo`/`stopListening`, `subscribe()` returning an unsubscribe function                               |
+| `PersistentStorage` | IndexedDB, localStorage, sessionStorage, SQLite (Node), and in-memory backends. `autoSync` for transparent auto-save and auto-hydrate. |
+| `createSignals`     | `attrSignal` and `collectionSignal`: read models and collections through [TC39 Signals](#signals), with the `Signal` you pass in       |
+| `sync`              | Low-level Fetch-based HTTP function (override for custom transports)                                                                   |
+
+### Models
 
 ```ts
 import { Model } from '@converse/skeletor';
@@ -69,35 +124,44 @@ class User extends Model<UserAttrs> {
 
 const user = new User({ firstName: 'Alice', lastName: 'Smith' });
 
-// Read — three equivalent ways
+// Read an attribute with get() or through the attrs proxy
 user.get('firstName'); // → 'Alice'
 user.attrs.firstName; // → 'Alice'
-user.get('fullName'); // → 'Alice Smith'  (computed — cached, never persisted)
 
-// Write — fires change events
-user.attrs.firstName = 'Bob'; // triggers 'change:firstName' and 'change:fullName'
-user.set('active', true); // triggers 'change:active'
+// Computed values are read the same way (cached, never persisted)
+user.get('fullName'); // → 'Alice Smith'
 
 // React to changes
 user.on('change:fullName', (model, value) => {
   console.log('Name is now', value);
 });
 
-// Store-style subscription (returns unsubscribe function)
+// Store-style subscription (returns an unsubscribe function)
 const unsub = user.subscribe((model, changed) => {
   console.log('Changed attrs:', changed);
 });
+
+// Write: both forms fire change events
+user.attrs.firstName = 'Bob'; // fires 'change:firstName' and 'change:fullName'
+user.set('active', true); // fires 'change:active'
+
 unsub(); // clean up
 ```
 
-### Collection
+### Collections
 
 ```ts
 import { Model, Collection } from '@converse/skeletor';
 
-class User extends Model {}
+interface UserAttrs {
+  id: number;
+  name: string;
+  active: boolean;
+}
 
-class Users extends Collection {
+class User extends Model<UserAttrs> {}
+
+class Users extends Collection<User> {
   get model() {
     return User;
   }
@@ -121,11 +185,15 @@ const unsub = users.subscribe((collection) => {
   console.log('collection changed, length:', collection.length);
 });
 
-// Load from the server
+// Load from the server at `url`
 await users.fetch();
 ```
 
-### Indexes
+By default `fetch()` updates the collection in place with `set()`: it adds new models,
+merges changes into existing ones, and removes models missing from the response.
+Pass `{ reset: true }` to replace the contents wholesale instead.
+
+#### Indexes
 
 In Backbone, `collection.get()` finds a model by its `id` in O(1) time. Any other lookup
 (`findWhere`, `where`, `find`) walks the whole collection, in O(n) time.
@@ -157,9 +225,53 @@ users.findWhere({ email: 'alice@example.com' }); // uses the `email` index by it
 In Node, 5,000 `findWhere` lookups by one attribute on a collection of 5,000 models take 188 ms with a scan,
 and 3.4 ms with an index.
 
-### Local Persistence
+### Events
 
-Skeletor can persist models and collections to IndexedDB, localStorage, sessionStorage, or SQLite (Node.js) with no extra packages.
+```ts
+import { EventEmitter } from '@converse/skeletor';
+
+class Store extends EventEmitter {}
+
+const store = new Store();
+store.on('update', (data) => console.log('Updated:', data));
+store.trigger('update', { key: 'value' });
+
+// Listen to another object's events (auto-cleaned up with stopListening)
+const listener = new EventEmitter();
+listener.listenTo(store, 'update', (data) => console.log('Listener saw:', data));
+listener.stopListening(); // removes all listeners set up via listenTo
+
+// subscribe() returns an unsubscribe function
+const unsub = store.subscribe('update', (data) => console.log(data));
+unsub();
+```
+
+#### `write` and `remodel`
+
+`silent` silences the events meant for side effects, such as sending or saving: `change` on models, and `add`,
+`remove`, `update`, `reset` and `sort` on collections. Two events fire whether or not `silent` is set, for
+state that must mirror a model or a collection, such as indexes and [signals](#signals):
+
+- A model fires `write` with `(model, changes, options)` when attributes changed, before its `change` events.
+  `changes` names the changed attributes and computed properties.
+- A collection fires `remodel` with `(collection, options)` when its list of models was rebuilt: models were
+  added or removed, or their order changed. It fires once per operation, before the collection's other events,
+  and not at all for an operation that changed nothing. It is about the list, not about a model's shape: a
+  change to a member's attributes fires the member's `write`, not `remodel`. Unlike `reset`, it fires for
+  every kind of change and doesn't say what changed. Listeners that need the added and removed models use `update`.
+
+```ts
+contacts.on('remodel', () => console.log('now', contacts.length, 'contacts'));
+contacts.add({ id: 1 }, { silent: true }); // logs, though no `add` or `update` fires
+```
+
+Listeners of either event run in no set order relative to each other.
+
+### Persistence
+
+Skeletor can persist models and collections to IndexedDB, localStorage, sessionStorage, memory, or SQLite (Node.js) with no extra packages.
+
+Supported backends: `'local'` (localStorage), `'session'` (sessionStorage), `'indexed'` (IndexedDB), `'memory'`, `'node'` (SQLite, Node 22+).
 
 #### Manual persistence
 
@@ -182,7 +294,7 @@ await settings.save(); // write to localStorage
 
 #### Automatic persistence (`autoSync`)
 
-Opt in once, then every write persists automatically — no `save()` calls needed.
+Opt in once, then every write persists automatically, with no `save()` calls needed.
 
 ```ts
 import { Model, PersistentStorage } from '@converse/skeletor';
@@ -215,10 +327,8 @@ When `autoSync` is off, `hydrated` is `undefined`, but `await model.hydrated` is
 
 On a `Collection`, `autoSync` is **hydrate-only**: the collection loads its stored
 state on construction but does not auto-save on `add`/`remove`/`reset`. To persist
-the contents, enable `autoSync` on the contained model class — each model then
+the contents, enable `autoSync` on the contained model class, so that each model
 writes its own record.
-
-Supported backends: `'local'` (localStorage), `'session'` (sessionStorage), `'indexed'` (IndexedDB), `'memory'`, `'node'` (SQLite, Node 22+).
 
 > [!NOTE]
 > **Durability on unload is best-effort, not guaranteed.** The flush on
@@ -237,133 +347,10 @@ Supported backends: `'local'` (localStorage), `'session'` (sessionStorage), `'in
 > `autoSyncDelay`. If a write must never be lost, call `await model.save()` explicitly
 > rather than relying on the unload flush.
 
-### Events
+## Integrations
 
-```ts
-import { EventEmitter } from '@converse/skeletor';
-
-class Store extends EventEmitter {}
-
-const store = new Store();
-store.on('update', (data) => console.log('Updated:', data));
-store.trigger('update', { key: 'value' });
-
-// Listen to another object's events (auto-cleaned up with stopListening)
-const view = new EventEmitter();
-view.listenTo(store, 'update', (data) => console.log('View saw:', data));
-view.stopListening(); // removes all listeners set up via listenTo
-
-// subscribe() returns an unsubscribe function
-const unsub = store.subscribe('update', (data) => console.log(data));
-unsub();
-```
-
-#### `write` and `remodel`
-
-`silent` silences the events meant for side effects, such as sending or saving: `change` on models, and `add`,
-`remove`, `update`, `reset` and `sort` on collections. Two events fire whether or not `silent` is set, for
-state that must mirror a model or a collection, such as indexes and [signals](#signals):
-
-- A model fires `write` with `(model, changes, options)` when attributes changed, before its `change` events.
-  `changes` names the changed attributes and computed properties.
-- A collection fires `remodel` with `(collection, options)` when its list of models was rebuilt: models were
-  added or removed, or their order changed. It fires once per operation, before the collection's other events,
-  and not at all for an operation that changed nothing. It is about the list, not about a model's shape: a
-  change to a member's attributes fires the member's `write`, not `remodel`. Unlike `reset`, it fires for
-  every kind of change and doesn't say what changed. Listeners that need the added and removed models use `update`.
-
-```ts
-contacts.on('remodel', () => console.log('now', contacts.length, 'contacts'));
-contacts.add({ id: 1 }, { silent: true }); // logs, though no `add` or `update` fires
-```
-
-Listeners of either event run in no set order relative to each other.
-
-### Integration with React
-
-`subscribe()` is directly compatible with React's `useSyncExternalStore`:
-
-```ts
-import { useSyncExternalStore } from 'react';
-
-function UserName({ user }) {
-  const attrs = useSyncExternalStore(
-    (cb) => user.subscribe(cb),  // subscribe — returns unsub
-    () => user.toJSON()          // getSnapshot
-  );
-  return <span>{attrs.firstName}</span>;
-}
-```
-
-### Integration with Marionette
-
-Use Skeletor Models and Collections with [Marionette](https://marionettejs.com/) views through `@mnjs/adapters/skeletor`.
-
-Each `UserName` view renders a user. Clicking a name stores that user’s ID in the `UserList` view’s state. Each row observes the shared state, so selection changes update the buttons without rerendering the list. Start with `<div id="app"></div>` on the page:
-
-```ts
-import { Collection, Model } from '@converse/skeletor';
-import { CollectionView, Region, View, setDataApi, setDomApi, setStateApi } from 'marionette';
-import SkeletorApi from '@mnjs/adapters/skeletor';
-import { html } from '@mnjs/html';
-import HtmlDomApi from '@mnjs/html/marionette';
-
-setDataApi(SkeletorApi);
-setDomApi(HtmlDomApi);
-setStateApi(SkeletorApi);
-
-type Selection = {
-  selectedUserId: string | number | null;
-};
-
-const UserName = View.extend({
-  template: ({ firstName, isSelected }: { firstName: string; isSelected: boolean }) =>
-    html`<button type="button"
-      class=${isSelected ? 'is-selected' : ''}
-      aria-pressed=${String(isSelected)}>${firstName}</button>`,
-
-  modelEvents: { 'change:firstName': 'render' },
-  stateEvents: { 'change:selectedUserId': 'render' },
-  triggers: { 'click button': 'select:user' },
-
-  templateContext() {
-    const model = this.model as Model;
-    const state = this.getState() as Model<Selection>;
-    return { isSelected: state.get('selectedUserId') === model.id };
-  }
-});
-
-const UserList = CollectionView.extend({
-  childView: UserName,
-
-  createState() {
-    return new Model<Selection>({ selectedUserId: null });
-  },
-
-  childViewOptions() {
-    return { state: this.getState() };
-  },
-
-  childViewEvents: { 'select:user': 'selectUser' },
-
-  selectUser(child: InstanceType<typeof UserName>) {
-    this.getState().set('selectedUserId', (child.model as Model).id);
-  }
-});
-
-const ada = new Model({ id: 1, firstName: 'Ada' });
-const users = new Collection([ada]);
-const userList = new UserList({ collection: users });
-new Region({ el: '#app' }).show(userList);
-
-ada.set('firstName', 'Ada Lovelace'); // Updates the first button.
-users.add({ id: 2, firstName: 'Grace' }); // Adds a second button.
-// Clicking Grace marks her button with aria-pressed="true".
-```
-
-[Try the example on CodePen](https://codepen.io/editor/paulfalgout-the-sans/pen/01a20cce-1773-7bb9-8785-d9d9fa5d37ca).
-
-Verified with Skeletor 4.0.3. See the [adapter notes](https://marionettejs.com/docs/packages/adapters/#skeletor).
+Skeletor has no view layer of its own. Bind it to whatever renders your UI: through signals,
+through `subscribe()`, or through events.
 
 ### Signals
 
@@ -436,24 +423,109 @@ const unread = new Signal.Computed(() =>
 
 Changing `model.attributes` or `collection.models` directly bypasses the events, and therefore the signals.
 
-## Features at a Glance
+### React
 
-| Export              | What it provides                                                                                                                       |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `Model`             | `get`/`set`, `attrs` proxy, `computed` properties, change tracking, validation, server sync                                            |
-| `Collection`        | Full array API plus `where`, `findWhere`, `pluck`, `groupBy`, `keyBy`, `countBy`, `sortBy`, indexed `getBy`/`getAllBy`                 |
-| `EventEmitter`      | `on`/`off`/`trigger`/`once`, `listenTo`/`stopListening`, `subscribe()` returning an unsubscribe function                               |
-| `PersistentStorage` | IndexedDB, localStorage, sessionStorage, SQLite (Node), and in-memory backends. `autoSync` for transparent auto-save and auto-hydrate. |
-| `createSignals`     | `attrSignal` and `collectionSignal`: read models and collections through [TC39 Signals](#signals), with the `Signal` you pass in       |
-| `sync`              | Low-level Fetch-based HTTP function (override for custom transports)                                                                   |
+`subscribe()` plugs straight into React's `useSyncExternalStore`:
+
+```tsx
+import { useSyncExternalStore } from 'react';
+
+function useAttribute(model, name) {
+  return useSyncExternalStore(
+    (cb) => model.subscribe(cb), // subscribe: returns the unsubscribe function
+    () => model.get(name), // getSnapshot
+  );
+}
+
+function UserName({ user }) {
+  const firstName = useAttribute(user, 'firstName');
+  return <span>{firstName}</span>;
+}
+```
+
+React calls `getSnapshot` on every render and re-renders whenever its result changes identity,
+so it must return a stable value. A single attribute works as is. Don't return `model.toJSON()`:
+it builds a new copy on every call, which makes React re-render endlessly. If you need the whole
+attribute object, take the copy inside the subscribe callback and return that cached copy from `getSnapshot`.
+
+### Marionette
+
+Use Skeletor Models and Collections with [Marionette](https://marionettejs.com/) views through `@mnjs/adapters/skeletor`.
+
+Each `UserName` view renders a user. Clicking a name stores that user’s ID in the `UserList` view’s state. Each row observes the shared state, so selection changes update the buttons without rerendering the list. Start with `<div id="app"></div>` on the page:
+
+```ts
+import { Collection, Model } from '@converse/skeletor';
+import { CollectionView, Region, View, setDataApi, setDomApi, setStateApi } from 'marionette';
+import SkeletorApi from '@mnjs/adapters/skeletor';
+import { html } from '@mnjs/html';
+import HtmlDomApi from '@mnjs/html/marionette';
+
+setDataApi(SkeletorApi);
+setDomApi(HtmlDomApi);
+setStateApi(SkeletorApi);
+
+type Selection = {
+  selectedUserId: string | number | null;
+};
+
+const UserName = View.extend({
+  template: ({ firstName, isSelected }: { firstName: string; isSelected: boolean }) =>
+    html`<button type="button"
+      class=${isSelected ? 'is-selected' : ''}
+      aria-pressed=${String(isSelected)}>${firstName}</button>`,
+
+  modelEvents: { 'change:firstName': 'render' },
+  stateEvents: { 'change:selectedUserId': 'render' },
+  triggers: { 'click button': 'select:user' },
+
+  templateContext() {
+    const model = this.model as Model;
+    const state = this.getState() as Model<Selection>;
+    return { isSelected: state.get('selectedUserId') === model.id };
+  }
+});
+
+const UserList = CollectionView.extend({
+  childView: UserName,
+
+  createState() {
+    return new Model<Selection>({ selectedUserId: null });
+  },
+
+  childViewOptions() {
+    return { state: this.getState() };
+  },
+
+  childViewEvents: { 'select:user': 'selectUser' },
+
+  selectUser(child: InstanceType<typeof UserName>) {
+    this.getState().set('selectedUserId', (child.model as Model).id);
+  }
+});
+
+const ada = new Model({ id: 1, firstName: 'Ada' });
+const users = new Collection([ada]);
+const userList = new UserList({ collection: users });
+new Region({ el: '#app' }).show(userList);
+
+ada.set('firstName', 'Ada Lovelace'); // Updates the first button.
+users.add({ id: 2, firstName: 'Grace' }); // Adds a second button.
+// Clicking Grace marks her button with aria-pressed="true".
+```
+
+[Try the example on CodePen](https://codepen.io/editor/paulfalgout-the-sans/pen/01a20cce-1773-7bb9-8785-d9d9fa5d37ca).
+
+Verified with Skeletor 4.0.3. See the [adapter notes](https://marionettejs.com/docs/packages/adapters/#skeletor).
 
 ## Design philosophy
 
 Skeletor is a **headless data layer**, not an application-state framework. It owns your _domain model_ (typed models
 and collections, their relationships, persistence, and server sync) and stays out of your view layer.
-Bind it to whatever renders your UI: [Lit](https://lit.dev), React (via [`useSyncExternalStore`](#integration-with-react)), [Marionette](#integration-with-marionette), or plain DOM.
+Bind it to whatever renders your UI: [Lit](https://lit.dev) (through [signals](#signals)), [React](#react), [Marionette](#marionette), or plain DOM.
 
 That scope is deliberate. Skeletor isn't trying to compete with signal libraries, Zustand, or Redux for general UI state.
+It bridges to signals rather than replacing them.
 What it's uniquely good at is giving a real, long-lived application a _typed, persistent, promise-capable_ data layer it
 can adopt **incrementally** (above all an existing Backbone codebase that can't afford a rewrite).
 
@@ -464,31 +536,20 @@ Principles that follow from that:
 - **Promise-capable, callback-compatible.** Async operations return promises, while Backbone-style `success`/`error` callbacks and events keep working.
   New code can `await`, old code doesn't break.
 - **Derive, don't duplicate.** `computed` expresses derived values once, with caching and automatic change events.
-- **Headless and framework-agnostic.** No views, no router, no framework assumptions. The reactive surface is `change` events and `subscribe()`.
+- **Headless and framework-agnostic.** No views, no router, no framework assumptions. The reactive surface is `change` events, `subscribe()`, and signals through the bridge.
 - **Honest about tradeoffs.** Where a guarantee can't be made (e.g. async persistence on page unload)
-  the docs say so plainly rather than implying durability that doesn't exist (see the note under [Local Persistence](#local-persistence)).
-
-### When to use it
-
-- You're modernizing a Backbone-era app and want a typed, promise-capable data layer without a rewrite.
-- You want a headless store with built-in persistence that binds to any UI framework.
-- Your state is genuinely _domain data_ — entities with identity, relationships, and a persisted lifecycle.
-
-### When to reach for something else
-
-- You want reactivity that auto-tracks dependencies and updates individual bindings — that's what signals give you.
-  Skeletor notifies per-attribute (`change:foo`), but you wire each reaction yourself, and it re-renders at component granularity.
-- Your "state" is mostly ephemeral view state (form inputs, toggles, hover) — keep that in your view layer.
-- You need time-travel, structural sharing, or a strict immutable single-store architecture — that's Redux's territory.
+  the docs say so plainly rather than implying durability that doesn't exist (see the note under [Persistence](#persistence)).
 
 ### Direction
 
 Skeletor is being modernized from within rather than replaced. The trajectory is a
-**promise-first core with events and callbacks as a compatibility shim**, and a reactivity model that bridges cleanly to signals.
+**promise-first core with events and callbacks as a compatibility shim**, and a reactivity model that bridges cleanly to signals, starting with `createSignals`.
 The aim is that consumers never face a migration. The library modernizes underneath them while the public surface stays stable,
 and the Backbone compatibility that exists today isn't sacrificed to get there.
 
-## Migrating from Backbone
+## Coming from Backbone
+
+### Migrating
 
 If you have an existing Backbone project, you can migrate the data layer incrementally:
 
@@ -500,8 +561,6 @@ If you have an existing Backbone project, you can migrate the data layer increme
 
 Your Views and Router don't need to change at all. Skeletor models and collections emit the same events Backbone does.
 
-## Changes from Backbone
-
 ### Modernizations
 
 - Rewritten in TypeScript with full type definitions
@@ -512,11 +571,7 @@ Your Views and Router don't need to change at all. Skeletor models and collectio
 - All types (`Model`, `Collection`) are ES6 classes — use `class extends` instead of `.extend()`
 - Adds `EventEmitter` mixin class (replaces the old `Events` constructor function)
 - Async operations return Promises
-- ESM build available alongside CJS
-- `attrs` proxy for direct reactive attribute access
-- `computed` properties with caching and automatic change events
 - Collection [indexes](#indexes) on any attribute, computed property or function, not just `id`
-- `subscribe()` returning an unsubscribe function on all reactive objects
 - A `write` event, fired before the `change` events and also for silent writes, for state that must mirror a
   model (indexes, signals). `silent` now only silences the `change` events, and `all` listeners hear `write` too.
 - A `remodel` event on collections, the counterpart of `write`: fired once per operation that changed the models
@@ -533,16 +588,16 @@ Your Views and Router don't need to change at all. Skeletor models and collectio
 - `inject`, `foldl`, `foldr` on Collection — use `reduce` instead
 - `sample`, `take`, `tail`, `initial` on Collection
 - `without`, `reject`, `select` on Collection — use `filter` instead
-- `partition` and `invokeMap` on Collection
+- `invoke` (Lodash: `invokeMap`) on Collection: use `map` instead
+- `partition` on Collection
 
 ### Method renames (Underscore → Lodash)
 
-| Old (Underscore) | New (Lodash)                           |
-| ---------------- | -------------------------------------- |
-| `rest`           | `drop`                                 |
-| `indexBy`        | `keyBy`                                |
-| `invoke`         | `invokeMap` (then removed — use `map`) |
-| `contains`       | `includes`                             |
+| Old (Underscore) | New (Lodash) |
+| ---------------- | ------------ |
+| `rest`           | `drop`       |
+| `indexBy`        | `keyBy`      |
+| `contains`       | `includes`   |
 
 ### Other behavioural changes
 
@@ -550,6 +605,27 @@ Your Views and Router don't need to change at all. Skeletor models and collectio
 - `Model.prototype.set` returns `null` (not `false`) when validation fails.
 - `Collection.prototype.create` returns `null` (not `boolean`) on failure.
 
+## Contributing
+
+Use the Node version in `.nvmrc` for development. The tests run in a browser through Karma.
+
+```
+npm install
+make check       # type check, tests, and lint (what CI runs)
+npm run dev      # tests in watch mode
+npm run build    # bundles into dist/
+```
+
+Questions and discussion are welcome in the [Converse XMPP chat room](https://chat.conversejs.org/#converse/room?jid=discuss@conference.conversejs.org).
+
+## Changelog
+
+See [CHANGES.md](CHANGES.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ---
 
-![](https://raw.githubusercontent.com/conversejs/skeletor/master/images/skeletor2.jpg)
+![Skeletor](https://raw.githubusercontent.com/conversejs/skeletor/master/images/skeletor2.jpg)
