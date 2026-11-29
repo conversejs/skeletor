@@ -84,26 +84,14 @@ function initComputed(model: Model<any>, priv: ModelInternals): void {
 }
 
 /**
- * Recompute one computed property. When its value changed, fire `write` and,
- * unless silent, `change:key`.
+ * Recompute one computed property, and return whether its value changed.
+ * Fires no events: `set` reports it with the attributes it depends on.
  */
-function updateComputed(
-  model: Model<any>,
-  priv: ModelInternals,
-  key: string,
-  def: ComputedProperty<any>,
-  silent: boolean,
-  options: ModelOptions,
-): void {
+function updateComputed(model: Model<any>, priv: ModelInternals, key: string, def: ComputedProperty<any>): boolean {
   const newVal = def.fn(model);
-  if (!isEqual(priv.computedCache[key], newVal)) {
-    priv.computedCache[key] = newVal;
-    model.trigger('write', model, [key], options);
-    if (!silent) {
-      (model.changed as any)[key] = newVal;
-      model.trigger('change:' + key, model, newVal, options);
-    }
-  }
+  if (isEqual(priv.computedCache[key], newVal)) return false;
+  priv.computedCache[key] = newVal;
+  return true;
 }
 
 /**
@@ -444,25 +432,31 @@ export class Model<T extends ModelAttributes = ModelAttributes> extends EventEmi
     // Update the `id`.
     if (this.idAttribute in attrs) this.id = this.get(this.idAttribute);
 
+    // Recalculate computed properties whose deps changed, before any event
+    // fires, so that listeners see them current.
+    const computedChanges = [];
+    if (changes.length && priv.computedDefs) {
+      for (const [key, def] of Object.entries(priv.computedDefs)) {
+        if (def.deps.some((dep) => changes.includes(dep)) && updateComputed(this, priv, key, def)) {
+          computedChanges.push(key);
+        }
+      }
+    }
+
     // `write` fires even when silent, and before the change events, so that
     // state mirroring the model (collection indexes, signals) is current by
     // the time those fire.
-    if (changes.length) this.trigger('write', this, changes, options);
+    if (changes.length) this.trigger('write', this, changes.concat(computedChanges), options);
 
-    // Trigger all relevant attribute changes.
+    // Trigger all relevant attribute changes, then computed ones.
     if (!silent) {
       if (changes.length) this._pending = options;
       for (let i = 0; i < changes.length; i++) {
         this.trigger('change:' + changes[i], this, current[changes[i]], options);
       }
-    }
-
-    // Recalculate computed properties whose deps changed.
-    if (changes.length && priv.computedDefs) {
-      for (const [key, def] of Object.entries(priv.computedDefs)) {
-        if (def.deps.some((dep) => changes.includes(dep))) {
-          updateComputed(this, priv, key, def, silent, options);
-        }
+      for (const key of computedChanges) {
+        (changed as any)[key] = priv.computedCache[key];
+        this.trigger('change:' + key, this, priv.computedCache[key], options);
       }
     }
 

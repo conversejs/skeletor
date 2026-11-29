@@ -11,6 +11,7 @@
 - Models fire `write` on every write, silent or not, before `change` events.
 - Collections can declare `indexes`, looked up with `getBy` and `getAllBy`.
 - `all` listeners on models and collections also hear `write`, silent or not.
+- Computed properties are current by the time their deps' `change` events fire.
 
 ## 4.0.3 (2026-11-19)
 

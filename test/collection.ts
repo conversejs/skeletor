@@ -2615,6 +2615,8 @@ import {CollectionOptions, ModelAttributes, ModelOptions} from '../src/types';
     assert.strictEqual(coll.getBy('display', 'alice'), contact);
     contact.set('nick', 'ally', {silent: true});
     assert.strictEqual(coll.getBy('display', 'ally'), contact);
+    contact.once('change:nick', () => assert.strictEqual(coll.getBy('display', 'al'), contact, 'refiled before change:nick'));
+    contact.set('nick', 'al');
     coll.add({id: 2, jid: 'b@x', nick: 'bob'});
     assert.strictEqual(coll.getBy('display', 'bob'), coll.get(2));
   });
