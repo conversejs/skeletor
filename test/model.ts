@@ -1847,8 +1847,21 @@ import { ModelAttributes, ModelOptions } from '../src/types';
     const writes = [];
     model.on('write', (m, changes) => writes.push(changes));
     model.set({name: 'y'}, {silent: true});
-    assert.deepEqual(writes, [['name'], ['label']]);
+    assert.deepEqual(writes, [['name', 'label']]);
     assert.equal(model.get('label'), '<y>');
+  });
+
+  QUnit.test('change listeners of a dependency see computed properties already updated', function (assert) {
+    assert.expect(2);
+    class Named extends Skeletor.Model {
+      get computed() {
+        return {label: {deps: ['name'], fn: (m) => `<${m.get('name')}>`}};
+      }
+    }
+    const model = new Named({name: 'x'});
+    model.on('change:name', () => assert.equal(model.get('label'), '<y>'));
+    model.on('change:label', (m, value) => assert.equal(value, '<y>'));
+    model.set({name: 'y'});
   });
 
   QUnit.test('attribute names that match Object.prototype members', function (assert) {
