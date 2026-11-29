@@ -4,6 +4,7 @@ import PersistentStorage from './storage';
 import { Collection } from './collection';
 import { Model } from './model';
 import { sync, HTTPError } from './helpers';
+import { createSignals } from './signals';
 
 /**
  * @public
@@ -14,6 +15,7 @@ interface SkeletorType {
   Model: typeof Model;
   sync: typeof sync;
   HTTPError: typeof HTTPError;
+  createSignals: typeof createSignals;
   VERSION?: string;
   noConflict?: () => SkeletorType;
 }
@@ -27,6 +29,7 @@ const skeletor: SkeletorType = {
   Model,
   sync,
   HTTPError,
+  createSignals,
 };
 
 // Establish the root object, `window` (`self`) in the browser, or `global` on the server.
@@ -61,7 +64,17 @@ export default skeletor;
  * @public
  */
 const BrowserStorage = PersistentStorage;
-export { noConflict, Collection, EventEmitter, Model, PersistentStorage, BrowserStorage, sync, HTTPError };
+export {
+  noConflict,
+  Collection,
+  EventEmitter,
+  Model,
+  PersistentStorage,
+  BrowserStorage,
+  sync,
+  HTTPError,
+  createSignals,
+};
 export { getStorage } from './helpers';
 
 export type { StorageDriver, StoreType } from './drivers/types';
@@ -92,5 +105,6 @@ export type {
 } from './types';
 
 export type { CollectionIterator, IndexSpec } from './collection';
+export type { AttributeType, ReadonlySignal, SignalNamespace, Signals } from './signals';
 export type { SkeletorType };
 export type { EventEmitterObject } from './eventemitter';
