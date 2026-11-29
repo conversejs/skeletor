@@ -258,6 +258,27 @@ const unsub = store.subscribe('update', (data) => console.log(data));
 unsub();
 ```
 
+#### `write` and `remodel`
+
+`silent` silences the events meant for side effects, such as sending or saving: `change` on models, and `add`,
+`remove`, `update`, `reset` and `sort` on collections. Two events fire whether or not `silent` is set, for
+state that must mirror a model or a collection, such as indexes and [signals](#signals):
+
+- A model fires `write` with `(model, changes, options)` when attributes changed, before its `change` events.
+  `changes` names the changed attributes and computed properties.
+- A collection fires `remodel` with `(collection, options)` when its list of models was rebuilt: models were
+  added or removed, or their order changed. It fires once per operation, before the collection's other events,
+  and not at all for an operation that changed nothing. It is about the list, not about a model's shape: a
+  change to a member's attributes fires the member's `write`, not `remodel`. Unlike `reset`, it fires for
+  every kind of change and doesn't say what changed. Listeners that need the added and removed models use `update`.
+
+```ts
+contacts.on('remodel', () => console.log('now', contacts.length, 'contacts'));
+contacts.add({ id: 1 }, { silent: true }); // logs, though no `add` or `update` fires
+```
+
+Listeners of either event run in no set order relative to each other.
+
 ### Integration with React
 
 `subscribe()` is directly compatible with React's `useSyncExternalStore`:
@@ -274,6 +295,77 @@ function UserName({ user }) {
 }
 ```
 
+### Signals
+
+Skeletor state can be read through [TC39 Signals](https://github.com/tc39/proposal-signals). Reading a
+signal in a template registers the dependency, and only that binding updates when the value changes.
+There are no listeners to wire up, and none to forget.
+
+Hand Skeletor the `Signal` your renderer uses, once, and get two functions back:
+
+```ts
+// signals.ts
+import { Signal } from '@lit-labs/signals';
+import { createSignals } from '@converse/skeletor';
+
+export const { attrSignal, collectionSignal } = createSignals(Signal);
+```
+
+- `attrSignal(model, key)` holds one attribute or computed property of a model.
+- `collectionSignal(collection)` holds a snapshot array of the collection's models, in collection order.
+
+```ts
+import { LitElement, html } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
+import { SignalWatcher, watch } from '@lit-labs/signals';
+import { attrSignal, collectionSignal } from './signals';
+
+class TodoList extends SignalWatcher(LitElement) {
+  todos: Todos;
+
+  render() {
+    // Reading the collection signal re-renders the list when todos are added, removed or reordered.
+    // Each `watch` updates only its own binding when that todo's title changes.
+    return html`<ul>
+      ${repeat(
+        collectionSignal(this.todos).get(),
+        (todo) => todo.cid,
+        (todo) => html`<li>${watch(attrSignal(todo, 'title'))}</li>`,
+      )}
+    </ul>`;
+  }
+}
+```
+
+- **Pass the `Signal` your renderer imports.** With Lit that is the one exported by `@lit-labs/signals`,
+  not one from a `signal-polyfill` you installed yourself. A signals library only tracks signals made by
+  its own copy. With two copies nothing throws: the view renders once and never updates. For the same
+  reason Skeletor depends on no signals library, and apps that don't use signals pay nothing for the bridge.
+- **Signals are shared.** The same model and key, or the same collection, always give the same signal,
+  and calling `createSignals` again with the same `Signal` returns the same functions.
+- **Signals are read-only.** State changes through the model or the collection.
+- **Signals are always current, also after silent changes.** They follow [`write` and `remodel`](#write-and-remodel),
+  which `silent` doesn't silence.
+- **Signals for rendering, events for side effects.** Don't send a request or save from a computation
+  that reads a signal: a silent write would trigger it. Listen for `change`, `add` and so on, which honour `silent`.
+- **A collection signal follows the list, not its members.** It gets a new array when models are added,
+  removed, reset or reordered, and stays as it is when a member's attributes change. Read `attrSignal` on the
+  member for that.
+- **Collection signals are lazy.** The snapshot is built when it is read, so loading thousands of models
+  one at a time copies the array once.
+
+Bridge signals combine in your own `Signal.Computed`:
+
+```ts
+const unread = new Signal.Computed(() =>
+  collectionSignal(inbox)
+    .get()
+    .filter((m) => !attrSignal(m, 'read').get()),
+);
+```
+
+Changing `model.attributes` or `collection.models` directly bypasses the events, and therefore the signals.
+
 ## Features at a Glance
 
 | Export              | What it provides                                                                                                                       |
@@ -282,6 +374,7 @@ function UserName({ user }) {
 | `Collection`        | Full array API plus `where`, `findWhere`, `pluck`, `groupBy`, `keyBy`, `countBy`, `sortBy`, indexed `getBy`/`getAllBy`                 |
 | `EventEmitter`      | `on`/`off`/`trigger`/`once`, `listenTo`/`stopListening`, `subscribe()` returning an unsubscribe function                               |
 | `PersistentStorage` | IndexedDB, localStorage, sessionStorage, SQLite (Node), and in-memory backends. `autoSync` for transparent auto-save and auto-hydrate. |
+| `createSignals`     | `attrSignal` and `collectionSignal`: read models and collections through [TC39 Signals](#signals), with the `Signal` you pass in       |
 | `sync`              | Low-level Fetch-based HTTP function (override for custom transports)                                                                   |
 
 ## Design philosophy
@@ -356,6 +449,9 @@ Your Views and Router don't need to change at all. Skeletor models and collectio
 - `subscribe()` returning an unsubscribe function on all reactive objects
 - A `write` event, fired before the `change` events and also for silent writes, for state that must mirror a
   model (indexes, signals). `silent` now only silences the `change` events, and `all` listeners hear `write` too.
+- A `remodel` event on collections, the counterpart of `write`: fired once per operation that changed the models
+  or their order, silent or not, before `add`, `remove`, `update`, `reset` and `sort`.
+- A [signals bridge](#signals), `createSignals`, for renderers that track TC39 Signals, such as Lit.
 
 ### What was removed
 

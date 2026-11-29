@@ -29,16 +29,17 @@ nvm use  # v22.14.0 (.nvmrc)
 
 - **Karma** runs tests in Chrome via xvfb (headless CI).
 - **QUnit** tests: `test/collection.ts`, `test/model.ts`, `test/events.ts`, `test/sync.ts`, `test/noconflict.ts`
-- **Mocha** tests (storage only): `test/localStorage.test.ts`, `test/indexeddb.test.ts`, `test/sessionStorage.test.ts`
-- `npm run test` runs Karma twice — once with QUnit, once with `--mocha-only` for storage tests.
+- **Mocha** tests (storage and signals): `test/localStorage.test.ts`, `test/indexeddb.test.ts`, `test/sessionStorage.test.ts`, `test/signals.test.ts`
+- **Mocha under Node** (`npm run test:node`): `test/nodeStorage.test.ts`, `test/signals.test.ts`, `test/packaging.test.ts` (reads `dist/`, so build first)
+- `npm run test` runs Karma twice: once with QUnit, once with `--mocha-only` for the storage and signals tests.
 - `npm run dev` starts Karma in watch mode (`--single-run=false`).
-- Tests require a browser environment; they cannot run with `node` directly.
+- The QUnit suites and the browser storage tests need a browser. Only the files listed under `test:node` run under Node.
 
 ## Build
 
 - **Rollup** bundles `src/index.ts` → `dist/skeletor.js` and `dist/skeletor.min.js` (UMD format).
 - **rollup-plugin-dts** bundles the `.d.ts` declarations → `dist/skeletor.d.ts` and `dist/skeletor.node.d.ts` (two extra entries in `rollup.config.js`, built with the project's own TypeScript).
-- Entry point: `src/index.ts`. Exports `Model`, `Collection`, `EventEmitter`, `sync`, `BrowserStorage`.
+- Entry point: `src/index.ts`. Exports `Model`, `Collection`, `EventEmitter`, `sync`, `BrowserStorage`, `createSignals`.
 - Attaches to global scope as `Skeletor` (browser `self` or server `global`).
 
 ## TypeScript
