@@ -14,7 +14,12 @@ export default function (config) {
 
     // list of files / patterns to load in the browser
     files: isMochaOnly
-      ? ['test/localStorage.test.ts', 'test/indexeddb.test.ts', 'test/sessionStorage.test.ts']
+      ? [
+          'test/localStorage.test.ts',
+          'test/indexeddb.test.ts',
+          'test/sessionStorage.test.ts',
+          'test/signals.test.ts',
+        ]
       : [
           'dist/skeletor.js',
           'src/**/*.ts',

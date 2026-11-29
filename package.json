@@ -56,7 +56,7 @@
     "prepack": "npm run build",
     "prettier": "prettier --write src/**/*.js test/**/*.js src/**/*.ts test/**/*.ts",
     "test": "karma start && karma start --mocha-only",
-    "test:node": "tsx node_modules/mocha/bin/mocha.js 'test/nodeStorage.test.ts'"
+    "test:node": "tsx node_modules/mocha/bin/mocha.js 'test/nodeStorage.test.ts' 'test/signals.test.ts' 'test/packaging.test.ts'"
   },
   "files": [
     "LICENSE",
@@ -108,6 +108,7 @@
     "rollup": "^4.39.0",
     "rollup-plugin-dts": "^6.5.1",
     "rollup-plugin-summary": "^3.0.0",
+    "signal-polyfill": "^0.2.3",
     "sinon": "^9.0.2",
     "ts-loader": "^9.5.4",
     "tsx": "^4.21.0",

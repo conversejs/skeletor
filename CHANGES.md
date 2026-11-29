@@ -12,6 +12,10 @@
 - Collections can declare `indexes`, looked up with `getBy` and `getAllBy`.
 - `all` listeners on models and collections also hear `write`, silent or not.
 - Computed properties are current by the time their deps' `change` events fire.
+- Collections fire `remodel` when their models or order change, silent or not.
+- `set` fires its `remove` events once the collection has its new shape.
+- `createSignals(Signal)` returns `attrSignal` and `collectionSignal`.
+- Signals are read-only and stay current after silent changes.
 
 ## 4.0.3 (2026-11-19)
 
