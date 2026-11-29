@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.1.0 (Unreleased)
+## 4.1.0 (2026-11-29)
 
 - Models with ids such as `constructor` or `__proto__` can be added.
 - Attributes named `constructor`, `__proto__` and so on work as attributes.

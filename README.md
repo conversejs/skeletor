@@ -198,7 +198,10 @@ Pass `{ reset: true }` to replace the contents wholesale instead.
 In Backbone, `collection.get()` finds a model by its `id` in O(1) time. Any other lookup
 (`findWhere`, `where`, `find`) walks the whole collection, in O(n) time.
 
-Skeletor collections can declare extra indexes. Each one is an attribute name, a computed property,
+In Skeletor you can now find models in O(1) time through other keys as well, if you
+declare them as indexes.
+
+An index can be an attribute name, a computed property,
 or a function that returns one key or several:
 
 ```ts
