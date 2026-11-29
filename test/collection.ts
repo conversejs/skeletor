@@ -2759,15 +2759,14 @@ import {CollectionOptions, ModelAttributes, ModelOptions} from '../src/types';
     coll.on('remodel', () => count++);
 
     respondWith([{id: 1}, {id: 2}]);
-    coll.fetch({silent: true});
-    await settled();
+    await coll.fetch({silent: true});
     assert.equal(coll.length, 2);
     assert.equal(count, 1);
 
     respondWith({id: 3});
-    coll.create({id: 3}, {silent: true});
+    const created = coll.create({id: 3}, {silent: true, promise: true});
     assert.equal(count, 2);
-    await settled();
+    await created;
   });
 
   QUnit.test('get follows id changes that are silent, and before change events fire', function (assert) {
