@@ -2650,6 +2650,126 @@ import {CollectionOptions, ModelAttributes, ModelOptions} from '../src/types';
     assert.equal(coll.length, 0);
   });
 
+  /** Record the names of every event `coll` fires, in order. */
+  const recordEvents = (coll: Skeletor.Collection) => {
+    const events: string[] = [];
+    coll.on('all', (name: string) => events.push(name));
+    return events;
+  };
+
+  QUnit.test('remodel fires once per operation, before the other events', function (assert) {
+    const coll = new Skeletor.Collection([{id: 1, n: 3}], {comparator: 'n'});
+    const events = recordEvents(coll);
+    const take = () => events.splice(0);
+
+    coll.add([{id: 2, n: 2}, {id: 3, n: 4}]);
+    assert.deepEqual(take(), ['remodel', 'add', 'add', 'sort', 'update']);
+
+    coll.remove([coll.get(2), coll.get(3)]);
+    assert.deepEqual(take(), ['remodel', 'remove', 'remove', 'update']);
+
+    coll.set([{id: 1, n: 3}, {id: 4, n: 1}]);
+    assert.deepEqual(take(), ['remodel', 'add', 'sort', 'update']);
+
+    coll.set([{id: 5, n: 9}]);
+    assert.deepEqual(take(), ['remodel', 'remove', 'remove', 'add', 'sort', 'update'], 'one for removing and adding');
+
+    coll.reset([{id: 6, n: 2}, {id: 7, n: 1}]);
+    assert.deepEqual(take(), ['remodel', 'reset'], 'not once more for the add inside reset');
+
+    coll.comparator = (m) => -m.get('n');
+    coll.sort();
+    assert.deepEqual(take(), ['remodel', 'sort']);
+
+    coll.push({id: 8, n: 0});
+    coll.pop();
+    coll.unshift({id: 9, n: 0});
+    coll.shift();
+    assert.deepEqual(take(), [
+      'remodel', 'add', 'update',
+      'remodel', 'remove', 'update',
+      'remodel', 'add', 'update',
+      'remodel', 'remove', 'update',
+    ]);
+
+    coll.get(6).trigger('destroy', coll.get(6));
+    assert.deepEqual(take(), ['remodel', 'remove', 'update', 'destroy'], 'a destroyed model leaving');
+  });
+
+  QUnit.test('remodel also fires when silent, with the collection and the options', function (assert) {
+    const coll = new Skeletor.Collection([{id: 1, n: 2}], {comparator: 'n'});
+    const calls = [];
+    coll.on('remodel', (...args) => calls.push(args));
+    const events = recordEvents(coll);
+    const silent = {silent: true};
+
+    coll.add({id: 2, n: 1}, silent);
+    coll.remove(coll.get(2), silent);
+    coll.set([{id: 3, n: 5}], silent);
+    coll.reset([{id: 4, n: 2}, {id: 5, n: 1}], silent);
+    coll.comparator = (m) => -m.get('n');
+    coll.sort(silent);
+    assert.deepEqual(events, ['remodel', 'remodel', 'remodel', 'remodel', 'remodel']);
+    assert.ok(calls.every(([c, options]) => c === coll && options.silent === true));
+    assert.ok(calls.every((args) => args.length === 2));
+  });
+
+  QUnit.test('remodel does not fire when nothing changed', function (assert) {
+    const coll = new Skeletor.Collection([{id: 1, n: 1}, {id: 2, n: 2}], {comparator: 'n'});
+    const events = recordEvents(coll);
+
+    coll.add({id: 1, n: 1});
+    coll.add([]);
+    coll.remove({id: 99});
+    coll.remove([]);
+    coll.sort({silent: true});
+    coll.set([{id: 1, n: 1}, {id: 2, n: 2}], {silent: true});
+    coll.reset(coll.models.slice(), {silent: true});
+    new Skeletor.Collection().on('remodel', () => assert.ok(false)).reset();
+    assert.deepEqual(events, []);
+
+    coll.get(1).set('name', 'a', {silent: true});
+    assert.deepEqual(events, ['write'], 'a change to a member is not a change to the list');
+
+    events.length = 0;
+    coll.set([{id: 1, n: 5}, {id: 2, n: 2}]);
+    assert.deepEqual(coll.pluck('id'), [2, 1]);
+    assert.deepEqual(events, ['write', 'change:n', 'change', 'remodel', 'sort', 'update'], 'a merge that changes the order');
+  });
+
+  QUnit.test('remodel fires after the models are in place', function (assert) {
+    assert.expect(4);
+    const coll = new Skeletor.Collection([{id: 1}, {id: 2}]);
+    coll.once('remodel', () => assert.deepEqual(coll.pluck('id'), [2, 3]));
+    coll.on('remove', (m, c, options) => {
+      assert.deepEqual(coll.pluck('id'), [2, 3], 'remove fires once the collection has its new shape');
+      assert.equal(options.index, 0);
+    });
+    coll.set([{id: 2}, {id: 3}]);
+    coll.off('remove');
+
+    coll.once('remodel', () => assert.deepEqual(coll.pluck('id'), [9]));
+    coll.reset([{id: 9}]);
+  });
+
+  QUnit.test('remodel fires for fetch and create', async function (assert) {
+    const coll = new Skeletor.Collection();
+    coll.url = '/test';
+    let count = 0;
+    coll.on('remodel', () => count++);
+
+    respondWith([{id: 1}, {id: 2}]);
+    coll.fetch({silent: true});
+    await settled();
+    assert.equal(coll.length, 2);
+    assert.equal(count, 1);
+
+    respondWith({id: 3});
+    coll.create({id: 3}, {silent: true});
+    assert.equal(count, 2);
+    await settled();
+  });
+
   QUnit.test('get follows id changes that are silent, and before change events fire', function (assert) {
     assert.expect(9);
     const coll = new Skeletor.Collection([{id: 1}, {id: 5}]);

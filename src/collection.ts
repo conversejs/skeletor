@@ -36,6 +36,16 @@ const setOptions = { add: true, remove: true, merge: true };
 const addOptions = { add: true, remove: false };
 
 /**
+ * An option an operation passes to the operations it is built on, such as
+ * `reset` to `add` and `set` to `sort`, so that they leave `remodel` to it.
+ * It then fires `remodel` once, for its whole operation.
+ */
+const deferRemodel = Symbol('deferRemodel');
+
+/** Whether the operation these options were passed to leaves `remodel` to its caller. */
+const remodelDeferred = (options?: Options): boolean => !!(options as { [deferRemodel]?: boolean })?.[deferRemodel];
+
+/**
  * Normalizes the predicate forms accepted by the query methods into one
  * `(model) => value` function. A function is used as-is, a string reads that
  * attribute, and an attributes object becomes a lodash `matches` matcher.
@@ -168,6 +178,9 @@ export interface Collection<T extends Model = Model> {
    */
   indexes?: Record<string, IndexSpec<T>>;
 }
+
+/** A model taken out of a collection, and the index it was at. */
+type DetachedModel<T> = { model: T; index: number };
 
 /**
  * @public
@@ -326,6 +339,19 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
    * removing models that are no longer present, and merging models that
    * already exist in the collection, as necessary. Similar to **Model#set**,
    * the core operation for updating the data contained by the collection.
+   *
+   * Every operation that changes which models the collection holds, or their
+   * order, fires `"remodel"` with `(collection, options)`: `set`, `add`,
+   * `remove`, `reset`, `sort` and whatever is built on them. It fires once per
+   * operation, before `add`, `remove`, `update`, `reset` and `sort`, and also
+   * when `silent` is set. `silent` only silences those other events, which are
+   * for side effects. `remodel` is for state that must mirror the list of
+   * models, such as signals. It is about the list, not about a model's shape:
+   * a change to a member's attributes doesn't fire it. Unlike `reset`, it
+   * fires for every kind of change, and doesn't say what changed: listeners
+   * that need the added and removed models use `update`.
+   *
+   * `remodel` listeners run in no set order relative to each other.
    */
   set(models: T[] | T | ModelAttributes | ModelAttributes[], options?: Options): T | T[] {
     if (models == null) return;
@@ -393,13 +419,15 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
       }
     }
 
-    // Remove stale models.
+    // Remove stale models. Their `remove` events wait until the collection
+    // has its new shape.
+    let detached: DetachedModel<T>[] = [];
     if (remove) {
       for (i = 0; i < this.length; i++) {
         model = this.models[i];
         if (!modelMap[model.cid]) toRemove.push(model);
       }
-      if (toRemove.length) this._removeModels(toRemove, options);
+      if (toRemove.length) detached = this._detachModels(toRemove);
     }
 
     // See if sorting is needed, update `length` and splice in new models.
@@ -417,8 +445,18 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
       this.models.splice(idx, 0, ...toAdd);
     }
 
-    // Silently sort the collection if appropriate.
-    if (sort) this.sort({ silent: true });
+    // Silently sort the collection if appropriate. Whether the sort changed
+    // the order only matters when nothing else has changed the models, and
+    // something listens.
+    let remodelled = toAdd.length > 0 || detached.length > 0 || orderChanged;
+    if (sort) {
+      const before = !remodelled && this._hears('remodel') ? this.models.slice() : null;
+      this.sort({ silent: true, [deferRemodel]: true });
+      remodelled ||= before?.some((m, i) => m !== this.models[i]) ?? false;
+    }
+
+    if (remodelled && !remodelDeferred(options)) this.trigger('remodel', this, options);
+    this._releaseModels(detached, options);
 
     // Unless silenced, it's time to fire all appropriate add/sort/update events.
     if (!options.silent) {
@@ -476,7 +514,10 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
     }
     options.previousModels = this.models;
     this._reset();
-    models = this.add(models, Object.assign({ silent: true }, options));
+    models = this.add(models, Object.assign({ silent: true }, options, { [deferRemodel]: true }));
+    const previous = options.previousModels;
+    const remodelled = previous.length !== this.length || this.models.some((m, i) => m !== previous[i]);
+    if (remodelled) this.trigger('remodel', this, options);
     if (!options.silent) this.trigger('reset', this, options);
     return models as T | T[];
   }
@@ -789,14 +830,27 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
     const length = isFunction(comparator) ? comparator.length : 0;
     if (isFunction(comparator)) comparator = (comparator as (a: T, b: T) => number).bind(this);
 
+    // Finding out whether the order changed costs a copy of the models, so
+    // it is only done for a `remodel` listener. `sortBy` returns a new array,
+    // so only an in-place sort needs the copy.
+    const track = !remodelDeferred(options) && this._hears('remodel');
+    let previous = this.models;
+
     // Run sort based on type of `comparator`.
     if (length === 1 || isString(comparator)) {
       this.models = this.sortBy(comparator as string | ((model: T) => any));
     } else {
+      if (track) previous = previous.slice();
       this.models.sort(comparator as (a: T, b: T) => number);
     }
+    if (track && this.models.some((m, i) => m !== previous[i])) this.trigger('remodel', this, options);
     if (!options.silent) this.trigger('sort', this, options);
     return this;
+  }
+
+  /** Whether anything listens for `name`, directly or through `all`. */
+  private _hears(name: string): boolean {
+    return !!(this._events?.[name] || this._events?.all);
   }
 
   /**
@@ -996,10 +1050,21 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
   }
 
   /**
-   * Internal method called by both remove and set.
+   * Remove models, firing `remodel` and their `remove` events.
    */
   _removeModels(models: (T | ObjectWithId)[], options?: Options): T[] {
-    const removed: T[] = [];
+    const detached = this._detachModels(models);
+    if (detached.length) this.trigger('remodel', this, options);
+    return this._releaseModels(detached, options);
+  }
+
+  /**
+   * Take models out of the collection without firing anything. They stay
+   * bound until `_releaseModels`, so that their `remove` events still proxy
+   * through.
+   */
+  private _detachModels(models: (T | ObjectWithId)[]): DetachedModel<T>[] {
+    const detached: DetachedModel<T>[] = [];
     for (let i = 0; i < models.length; i++) {
       const model = this.get(models[i]);
       if (!model) continue;
@@ -1014,16 +1079,25 @@ export class Collection<T extends Model = Model> extends EventEmitterObject {
       if (id != null) delete this._byId[id];
       this._unindex(model);
 
+      detached.push({ model, index });
+    }
+    return detached;
+  }
+
+  /**
+   * Fire the `remove` events of detached models, unless silenced, and sever
+   * their ties to the collection.
+   */
+  private _releaseModels(detached: DetachedModel<T>[], options?: Options): T[] {
+    return detached.map(({ model, index }) => {
       if (!options?.silent) {
         options = options || {};
         options.index = index;
         model.trigger('remove', model, this, options);
       }
-
-      removed.push(model);
       this._removeReference(model, options);
-    }
-    return removed;
+      return model;
+    });
   }
 
   /**
